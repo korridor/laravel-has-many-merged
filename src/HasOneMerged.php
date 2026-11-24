@@ -4,14 +4,13 @@ declare(strict_types=1);
 
 namespace Korridor\LaravelHasManyMerged;
 
-use Closure;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\Concerns\CanBeOneOfMany;
 use Illuminate\Database\Eloquent\Relations\Concerns\SupportsDefaultModels;
 use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Database\Query\JoinClause;
-use InvalidArgumentException;
 use WeakMap;
 
 /**
@@ -26,36 +25,13 @@ use WeakMap;
  */
 class HasOneMerged extends HasOneOrManyMerged
 {
+    use CanBeOneOfMany;
     use SupportsDefaultModels;
 
     /**
      * Name of the column that holds the value of the matched foreign key in the one of many subqueries.
      */
     public const ONE_OF_MANY_KEY = 'laravel_merged_key';
-
-    /**
-     * Determines whether the relationship is one-of-many.
-     * Info: From CanBeOneOfMany trait.
-     *
-     * @var bool
-     */
-    protected $isOneOfMany = false;
-
-    /**
-     * The name of the relationship (used as alias of the one of many subquery join).
-     * Info: From CanBeOneOfMany trait.
-     *
-     * @var string
-     */
-    protected $relationName = '';
-
-    /**
-     * The first one of many subquery.
-     * Info: From CanBeOneOfMany trait.
-     *
-     * @var Builder<*>|null
-     */
-    protected $oneOfManySubQuery;
 
     /**
      * One query per foreign key and one of many subquery, used to build the union of all foreign keys.
@@ -268,175 +244,32 @@ class HasOneMerged extends HasOneOrManyMerged
     }
 
     /**
-     * Indicate that the relation is a single result of a larger one-to-many relationship.
-     * Info: From CanBeOneOfMany trait.
-     *
-     * @param  string|array<string, string>  $column
-     * @param  string|Closure(Builder<*>): mixed  $aggregate
-     * @param  string|null  $relation
-     * @return $this
-     *
-     * @throws InvalidArgumentException
-     */
-    public function ofMany($column = 'id', $aggregate = 'MAX', $relation = null)
-    {
-        $this->isOneOfMany = true;
-
-        $this->relationName = $relation ?: $this->getDefaultOneOfManyJoinAlias(
-            $this->guessRelationship()
-        );
-
-        $keyName = $this->related->getKeyName();
-
-        $closure = $aggregate instanceof Closure ? $aggregate : null;
-        $defaultAggregate = $aggregate instanceof Closure ? 'MAX' : $aggregate;
-
-        $columns = is_string($column) ? [
-            $column => $defaultAggregate,
-            $keyName => $defaultAggregate,
-        ] : $column;
-
-        if (! array_key_exists($keyName, $columns)) {
-            $columns[$keyName] = 'MAX';
-        }
-
-        $previous = null;
-        $lastColumn = array_key_last($columns);
-
-        foreach ($columns as $currentColumn => $currentAggregate) {
-            if (! in_array(strtolower($currentAggregate), ['min', 'max'], true)) {
-                throw new InvalidArgumentException(
-                    "Invalid aggregate [{$currentAggregate}] used within ofMany relation. Available aggregates: MIN, MAX"
-                );
-            }
-
-            $onColumns = array_merge([$currentColumn], $previous['columns'] ?? []);
-
-            $subQuery = $this->newOneOfManySubQuery($onColumns, $currentAggregate);
-
-            if ($previous !== null) {
-                $this->addOneOfManyJoinSubQuery($subQuery, $previous['subQuery'], $previous['columns'], true);
-            }
-
-            if ($closure !== null) {
-                $closure($subQuery);
-            }
-
-            if ($previous === null) {
-                $this->oneOfManySubQuery = $subQuery;
-            }
-
-            if ($currentColumn === $lastColumn) {
-                $this->addOneOfManyJoinSubQuery($this->query, $subQuery, $onColumns, false);
-            }
-
-            $previous = [
-                'subQuery' => $subQuery,
-                'columns' => $onColumns,
-            ];
-        }
-
-        $this->addConstraints();
-
-        $selectedColumns = $this->query->getQuery()->columns;
-
-        if ($selectedColumns === null || $selectedColumns === ['*']) {
-            $this->query->select([$this->related->qualifyColumn('*')]);
-        }
-
-        return $this;
-    }
-
-    /**
-     * Indicate that the relation is the latest single result of a larger one-to-many relationship.
-     * Info: From CanBeOneOfMany trait.
-     *
-     * @param  string|string[]  $column
-     * @param  string|null  $relation
-     * @return $this
-     */
-    public function latestOfMany($column = 'id', $relation = null)
-    {
-        return $this->ofMany(array_fill_keys(is_array($column) ? $column : [$column], 'MAX'), 'MAX', $relation);
-    }
-
-    /**
-     * Indicate that the relation is the oldest single result of a larger one-to-many relationship.
-     * Info: From CanBeOneOfMany trait.
-     *
-     * @param  string|string[]  $column
-     * @param  string|null  $relation
-     * @return $this
-     */
-    public function oldestOfMany($column = 'id', $relation = null)
-    {
-        return $this->ofMany(array_fill_keys(is_array($column) ? $column : [$column], 'MIN'), 'MIN', $relation);
-    }
-
-    /**
-     * Determine whether the relationship is a one-of-many relationship.
-     * Info: From CanBeOneOfMany trait.
-     *
-     * @return bool
-     */
-    public function isOneOfMany()
-    {
-        return $this->isOneOfMany;
-    }
-
-    /**
-     * Get the name of the relationship.
-     * Info: From CanBeOneOfMany trait.
+     * Get the column the one of many subqueries are grouped by.
+     * Info: Required by CanBeOneOfMany trait.
      *
      * @return string
      */
-    public function getRelationName()
+    public function getOneOfManySubQuerySelectColumns()
     {
-        return $this->relationName;
+        return self::ONE_OF_MANY_KEY;
     }
 
     /**
-     * Get the first one of many subquery.
-     * Info: From CanBeOneOfMany trait.
+     * Let the one of many subquery select from the union of one query per foreign key instead of the related table.
+     * Each query of the union selects the value of its foreign key as ONE_OF_MANY_KEY column and the union is aliased
+     * as the related table, so the grouping and aggregates of the CanBeOneOfMany trait work unchanged.
+     * Info: Required by CanBeOneOfMany trait.
      *
-     * @return Builder<*>|null
+     * @param  Builder<*>  $query
+     * @param  string|null  $column
+     * @param  string|null  $aggregate
+     * @return void
      */
-    public function getOneOfManySubQuery()
+    public function addOneOfManySubQueryConstraints(Builder $query, $column = null, $aggregate = null): void
     {
-        return $this->oneOfManySubQuery;
-    }
-
-    /**
-     * Get the qualified column name for the one-of-many relationship using the subselect join query's alias.
-     * Info: From CanBeOneOfMany trait.
-     *
-     * @param  string  $column
-     * @return string
-     */
-    public function qualifySubSelectColumn($column)
-    {
-        $segments = explode('.', $column);
-
-        return $this->getRelationName() . '.' . end($segments);
-    }
-
-    /**
-     * Get a new one of many subquery that groups the related models by the matched foreign key.
-     * The subquery selects from the union of one query per foreign key (aliased as the related table),
-     * where each query selects the value of its foreign key as ONE_OF_MANY_KEY column.
-     * Note: Similar to newOneOfManySubQuery of CanBeOneOfMany trait.
-     *
-     * @param  string[]  $columns
-     * @param  string  $aggregate
-     * @return Builder<*>
-     */
-    protected function newOneOfManySubQuery(array $columns, string $aggregate): Builder
-    {
-        $table = $this->related->getTable();
-
         $foreignKeyQueries = [];
         foreach ($this->foreignKeys as $foreignKey) {
-            $foreignKeyQuery = $this->newRelatedQuery()
+            $foreignKeyQuery = (clone $this->related)->newQuery()
                 ->withoutGlobalScopes($this->removedScopes())
                 ->select([$this->related->qualifyColumn('*'), $foreignKey . ' as ' . self::ONE_OF_MANY_KEY])
                 ->whereNotNull($foreignKey);
@@ -449,18 +282,15 @@ class HasOneMerged extends HasOneOrManyMerged
         }
 
         // Global scopes are already applied to the per foreign key queries.
-        $subQuery = $this->newRelatedQuery()->withoutGlobalScopes();
+        $query->withoutGlobalScopes();
 
         // The union is built right before the query is executed, so that constraints that are added later
         // (for example eager loading constraints) are included.
-        $subQuery->beforeQuery(function (QueryBuilder $query) use ($foreignKeyQueries, $table): void {
-            $union = null;
+        $table = $this->related->getTable();
+        $query->beforeQuery(function (QueryBuilder $query) use ($foreignKeyQueries, $table): void {
+            $union = array_shift($foreignKeyQueries)?->toBase();
             foreach ($foreignKeyQueries as $foreignKeyQuery) {
-                if ($union === null) {
-                    $union = $foreignKeyQuery->toBase();
-                } else {
-                    $union->unionAll($foreignKeyQuery->toBase());
-                }
+                $union?->unionAll($foreignKeyQuery->toBase());
             }
 
             if ($union !== null) {
@@ -468,40 +298,42 @@ class HasOneMerged extends HasOneOrManyMerged
             }
         });
 
-        $subQuery->groupBy($this->related->qualifyColumn(self::ONE_OF_MANY_KEY));
+        $query->addSelect($this->related->qualifyColumn(self::ONE_OF_MANY_KEY));
+    }
 
-        foreach ($columns as $key => $column) {
-            $subQuery->addSelect(new AggregateColumnExpression(
-                $key === 0 ? $aggregate : 'min',
-                $this->related->qualifyColumn($column),
-                $column . '_aggregate'
-            ));
-        }
-
-        $subQuery->addSelect($this->related->qualifyColumn(self::ONE_OF_MANY_KEY));
-
-        return $subQuery;
+    /**
+     * Add join query constraints for one of many relationships.
+     * Info: Required by CanBeOneOfMany trait, the constraints are added in addOneOfManyJoinSubQuery().
+     * Never called, because addOneOfManyJoinSubQuery() is overridden.
+     *
+     * @codeCoverageIgnore
+     *
+     * @param  JoinClause  $join
+     * @return void
+     */
+    public function addOneOfManyJoinSubQueryConstraints(JoinClause $join): void
+    {
     }
 
     /**
      * Add the join subquery to the given query on the given columns.
-     * Note: Similar to addOneOfManyJoinSubQuery of CanBeOneOfMany trait.
+     * Info: Overrides the method of the CanBeOneOfMany trait, because the subqueries (unlike the relation query)
+     * also have to be joined on the matched foreign key.
      *
      * @param  Builder<*>  $parent
      * @param  Builder<*>  $subQuery
-     * @param  string[]  $on
-     * @param  bool  $joinOnKey  Whether the parent query also has the ONE_OF_MANY_KEY column (true for subqueries)
+     * @param  string|string[]  $on  A single column before Laravel 10.x added composite ofMany joins
      * @return void
      */
-    protected function addOneOfManyJoinSubQuery(Builder $parent, Builder $subQuery, array $on, bool $joinOnKey): void
+    protected function addOneOfManyJoinSubQuery(Builder $parent, Builder $subQuery, $on): void
     {
-        $relationName = $this->relationName;
+        $joinOnKey = $parent !== $this->query;
 
-        $parent->beforeQuery(function (QueryBuilder $query) use ($subQuery, $on, $joinOnKey, $relationName): void {
+        $parent->beforeQuery(function (QueryBuilder $query) use ($subQuery, $on, $joinOnKey): void {
             $subQuery->applyBeforeQueryCallbacks();
 
-            $query->joinSub($subQuery, $relationName, function (JoinClause $join) use ($on, $joinOnKey): void {
-                foreach ($on as $onColumn) {
+            $query->joinSub($subQuery, $this->relationName, function (JoinClause $join) use ($on, $joinOnKey): void {
+                foreach ((array) $on as $onColumn) {
                     $join->on(
                         $this->qualifySubSelectColumn($onColumn . '_aggregate'),
                         '=',
@@ -518,20 +350,6 @@ class HasOneMerged extends HasOneOrManyMerged
                 }
             });
         });
-    }
-
-    /**
-     * Merge the relationship query joins to the given query builder.
-     * Info: From CanBeOneOfMany trait.
-     *
-     * @param  Builder<TRelatedModel>  $query
-     * @return void
-     */
-    protected function mergeOneOfManyJoinsTo(Builder $query): void
-    {
-        $query->getQuery()->beforeQueryCallbacks = $this->query->getQuery()->beforeQueryCallbacks;
-
-        $query->applyBeforeQueryCallbacks();
     }
 
     /**
@@ -557,32 +375,9 @@ class HasOneMerged extends HasOneOrManyMerged
     }
 
     /**
-     * Get a new query for the related model.
-     *
-     * @return Builder<*>
-     */
-    protected function newRelatedQuery(): Builder
-    {
-        return (clone $this->related)->newQuery();
-    }
-
-    /**
-     * Get the default alias for the one of many inner join clause.
-     * Info: From CanBeOneOfMany trait.
-     *
-     * @param  string  $relation
-     * @return string
-     */
-    protected function getDefaultOneOfManyJoinAlias($relation)
-    {
-        return $relation === $this->related->getTable()
-            ? $relation . '_of_many'
-            : $relation;
-    }
-
-    /**
      * Guess the relationship's name via backtrace.
-     * Info: From CanBeOneOfMany trait.
+     * Info: Overrides the method of the CanBeOneOfMany trait, because older Laravel versions do not detect
+     * the closure names of PHP 8.4+ ({closure:...}).
      *
      * @return string
      */
