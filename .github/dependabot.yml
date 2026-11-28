@@ -4,3 +4,6 @@ updates:
     directory: "/"
     schedule:
       interval: "daily"
+    # Wait a week before proposing a new release, so compromised releases are usually caught before they land here.
+    cooldown:
+      default-days: 7
