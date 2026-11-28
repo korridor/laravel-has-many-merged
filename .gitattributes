@@ -11,3 +11,6 @@
 /coverage           export-ignore
 /.phpunit.cache     export-ignore
 
+/phpunit-10.xml     export-ignore
+/phpstan.neon       export-ignore
+/SECURITY.md        export-ignore
