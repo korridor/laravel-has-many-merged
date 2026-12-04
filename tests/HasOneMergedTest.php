@@ -740,4 +740,98 @@ class HasOneMergedTest extends TestCase
             $this->assertNull($model->latestMessageOfMany);
         }
     }
+
+    /**
+     * Adds two messages of user 1 with the same created_at (ties) and a message of an unrelated user
+     * with the same created_at, so that a too loose join would load more than one row per parent.
+     */
+    private function createTiedMessagesAndAMessageOfAnUnrelatedUser(): void
+    {
+        $createdAt = Carbon::now()->addMinute();
+        foreach ([6, 5] as $id) {
+            Message::query()->create([
+                'id' => $id,
+                'content' => 'Tie',
+                'sender_user_id' => 1,
+                'receiver_user_id' => 1,
+                'created_at' => $createdAt,
+            ]);
+        }
+        Message::query()->create([
+            'id' => 7,
+            'content' => 'Unrelated',
+            'sender_user_id' => 3,
+            'receiver_user_id' => 3,
+            'created_at' => $createdAt,
+        ]);
+    }
+
+    public function testOfManyQueryWithLazyLoadingOnlyLoadsOneRow(): void
+    {
+        // Arrange
+        $this->createTwoUsersWereBothAreSenderOrReceiverOfTheSameFourMessages();
+        $this->createTiedMessagesAndAMessageOfAnUnrelatedUser();
+        $user1 = User::query()->findOrFail(11);
+        $user2 = User::query()->findOrFail(12);
+
+        // Act
+        // get() does not add a limit like first() does, so the number of results is the number of rows of the SQL query.
+        $results = [];
+        foreach ([$user1, $user2] as $user) {
+            $results[] = [
+                'latestMessageOfMany' => $user->latestMessageOfMany()->get()->pluck('id')->all(),
+                'oldestMessageOfMany' => $user->oldestMessageOfMany()->get()->pluck('id')->all(),
+                'latestCreatedMessageOfMany' => $user->latestCreatedMessageOfMany()->get()->pluck('id')->all(),
+                'oldestCreatedMessageOfMany' => $user->oldestCreatedMessageOfMany()->get()->pluck('id')->all(),
+                'latestCreatedMessageWithContentIntegerOneOfMany' => $user->latestCreatedMessageWithContentIntegerOneOfMany()
+                    ->get()->pluck('id')->all(),
+            ];
+        }
+
+        // Assert
+        $this->assertSame([
+            [
+                'latestMessageOfMany' => [6],
+                'oldestMessageOfMany' => [1],
+                'latestCreatedMessageOfMany' => [6],
+                'oldestCreatedMessageOfMany' => [2],
+                'latestCreatedMessageWithContentIntegerOneOfMany' => [1],
+            ],
+            [
+                'latestMessageOfMany' => [4],
+                'oldestMessageOfMany' => [1],
+                'latestCreatedMessageOfMany' => [3],
+                'oldestCreatedMessageOfMany' => [4],
+                'latestCreatedMessageWithContentIntegerOneOfMany' => [1],
+            ],
+        ], $results);
+    }
+
+    public function testOfManyQueryWithEagerLoadingOnlyLoadsOneRowPerParent(): void
+    {
+        // Arrange
+        $this->createTwoUsersWereBothAreSenderOrReceiverOfTheSameFourMessages();
+        $this->createTiedMessagesAndAMessageOfAnUnrelatedUser();
+        $relations = [
+            'latestMessageOfMany',
+            'oldestMessageOfMany',
+            'latestCreatedMessageOfMany',
+            'oldestCreatedMessageOfMany',
+            'latestCreatedMessageWithContentIntegerOneOfMany',
+        ];
+
+        // Act
+        $this->db::connection()->enableQueryLog();
+        User::with($relations)->orderBy('id')->get();
+        $queries = $this->db::connection()->getQueryLog();
+        $this->db::connection()->disableQueryLog();
+        // Re-run the executed relation queries to count the rows the database returned (before matching).
+        $rowCounts = array_map(
+            fn (array $query): int => count($this->db::connection()->select($query['query'], $query['bindings'])),
+            array_slice($queries, 1)
+        );
+
+        // Assert
+        $this->assertSame([2, 2, 2, 2, 2], $rowCounts);
+    }
 }
