@@ -8,6 +8,7 @@ use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
 use InvalidArgumentException;
 use Korridor\LaravelHasManyMerged\HasOneMerged;
+use Korridor\LaravelHasManyMerged\Tests\Models\ArchivedMessage;
 use Korridor\LaravelHasManyMerged\Tests\Models\Message;
 use Korridor\LaravelHasManyMerged\Tests\Models\User;
 
@@ -833,5 +834,52 @@ class HasOneMergedTest extends TestCase
 
         // Assert
         $this->assertSame([2, 2, 2, 2, 2], $rowCounts);
+    }
+
+    /**
+     * The aliases after a closing parenthesis ("(...) as <alias>") in the given SQL: the aliases of derived tables
+     * and of aggregate columns like MAX(...) as "id_aggregate".
+     *
+     * @return list<string>
+     */
+    private function derivedTableAliases(string $sql): array
+    {
+        preg_match_all('/\) as ((?:"[^"]+"\.?)+)/', $sql, $matches);
+
+        return $matches[1];
+    }
+
+    public function testNativeHasOneOfManyDoesNotUseTheSchemaQualifiedTableAsAlias(): void
+    {
+        // Arrange
+        $user = new User(['other_unique_id' => 1]);
+
+        // Act
+        $sql = $user->hasOne(ArchivedMessage::class, 'sender_user_id', 'other_unique_id')->latestOfMany()->toSql();
+
+        // Assert
+        // Laravel's own hasOne only aliases the joined subquery, with the relation name.
+        $this->assertContains('"latestOfMany"', $this->derivedTableAliases($sql));
+        foreach ($this->derivedTableAliases($sql) as $alias) {
+            $this->assertStringNotContainsString('"."', $alias, 'Invalid derived table alias in: ' . $sql);
+        }
+    }
+
+    public function testOfManyDoesNotUseTheSchemaQualifiedTableAsAlias(): void
+    {
+        // Arrange
+        $user = new User(['other_unique_id' => 1]);
+
+        // Act
+        $sql = $user->hasOneMerged(ArchivedMessage::class, ['sender_user_id', 'receiver_user_id'], 'other_unique_id')
+            ->latestOfMany()
+            ->toSql();
+
+        // Assert
+        // HasOneMerged aliases the union of the per foreign key queries as the related table name. For the table
+        // "archive.messages" that is the alias "archive"."messages", which is invalid SQL: an alias cannot contain a dot.
+        foreach ($this->derivedTableAliases($sql) as $alias) {
+            $this->assertStringNotContainsString('"."', $alias, 'Invalid derived table alias in: ' . $sql);
+        }
     }
 }
