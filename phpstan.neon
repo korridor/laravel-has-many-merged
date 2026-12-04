@@ -8,3 +8,12 @@ parameters:
         - tests
 
     level: 9
+
+    ignoreErrors:
+        # The one of many subquery builds its aggregate selects with selectRaw(), like the CanBeOneOfMany trait of
+        # Laravel. Only some PHP versions report this error, so it must not fail if unmatched.
+        -
+            message: '#selectRaw\(\) expects literal-string#'
+            identifier: argument.type
+            path: src/HasOneMerged.php
+            reportUnmatched: false
