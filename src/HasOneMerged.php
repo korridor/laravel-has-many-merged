@@ -330,7 +330,7 @@ class HasOneMerged extends HasOneOrManyMerged
             $aggregatedColumn = $index === 0 ? $aggregate . '(' . $aggregatedColumn . ')' : 'min(' . $aggregatedColumn . ')';
 
             // Safe raw SQL: ofMany() only accepts MIN and MAX as aggregate and the columns are wrapped by the grammar.
-            // @phpstan-ignore argument.type
+            // The literal-string error of PHPStan is ignored in phpstan.neon.
             $subQuery->selectRaw($aggregatedColumn . ' as ' . $grammar->wrap($column . '_aggregate'));
         }
 
